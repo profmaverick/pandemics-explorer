@@ -1,9 +1,8 @@
-# scripts/fetch_pubmed.py
-
 from Bio import Entrez
 import pandas as pd
 import time
 import os
+import sqlite3
 
 # Always identify yourself to NCBI!
 Entrez.email = "shaunninan2@gmail.com"  # replace with your real email
@@ -27,17 +26,64 @@ def fetch_abstracts(pmids: list):
                 pmid = r['MedlineCitation']['PMID']
                 title = r['MedlineCitation']['Article']['ArticleTitle']
                 abstract = r['MedlineCitation']['Article']['Abstract']['AbstractText'][0]
+                journal = r['MedlineCitation']['Article']['Journal']['Title']
+                pub_date = r['MedlineCitation']['Article']['Journal']['JournalIssue']['PubDate']
+
             except Exception:
                 abstract = None
                 title = None
+                journal = None
+                pub_date = None
             abstracts.append({
                 "pmid": str(pmid),
                 "title": title,
-                "abstract": abstract
+                "abstract": abstract,
+                "journal": journal,
+                "pub_date": pub_date
             })
         # Rate limiting
         time.sleep(0.34)  # ~3 req/sec if no API key
     return abstracts
+
+def _format_pub_date(pub_date):
+    """Normalize pub_date (dict/DictionaryElement) into a simple string or None."""
+    if pub_date is None:
+        return None
+    try:
+        # dict-like (e.g. {'Year': '2025', 'Month': 'Oct', 'Day': '19'})
+        if isinstance(pub_date, dict):
+            y = pub_date.get("Year") or pub_date.get("year")
+            m = pub_date.get("Month") or pub_date.get("month")
+            d = pub_date.get("Day") or pub_date.get("day")
+            parts = [p for p in (y, m, d) if p]
+            return "-".join(parts) if parts else None
+        # fallback: convert any other object (including Entrez DictionaryElement) to string
+        return str(pub_date)
+    except Exception:
+        return str(pub_date)
+
+def save_to_sqlite(records, db_path="data/papers.db"):
+    """Insert fetched PubMed records into SQLite DB."""
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    for rec in records:
+        pub_date = _format_pub_date(rec.get("pub_date"))
+        cursor.execute("""
+            INSERT OR IGNORE INTO papers (pmid, title, abstract, pub_date, journal, source)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            rec.get("pmid"),
+            rec.get("title"),
+            rec.get("abstract"),
+            pub_date,
+            rec.get("journal"),
+            "pubmed"
+        ))
+
+    conn.commit()
+    conn.close()
+    print(f"Saved {len(records)} records into database.")
 
 if __name__ == "__main__":
     query = "pandemic OR pandemics OR SARS-CoV-2[Title/Abstract]"
@@ -52,3 +98,6 @@ if __name__ == "__main__":
     out_path = "data/pubmed_sample.csv"
     pd.DataFrame(abslist).to_csv(out_path, index=False)
     print("Saved abstracts to", out_path)
+
+    # save into SQLite
+    save_to_sqlite(abslist)
